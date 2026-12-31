@@ -44,3 +44,18 @@ void Thug1SwapTiming(X86Context& ctx, uint8_t* base) {
     std::memcpy(base + call.esp, frame, sizeof frame);
     sub_00173ED0(call, base);
 }
+
+// THUG1 (USA): the save list is bubble sorted by date (00125307) until a pass swaps nothing. This comparison (esi and
+// edi: the two saves, al = 1: swap them) also answers 1 when both dates are the same, so two such saves are swapped
+// forever and the game hangs. If it wants the swap in both orders the dates are equal: the saves stay as they are.
+X86_EXTERN_FUNC(__imp__sub_00122200);
+
+X86_FUNC(sub_00122200) {
+    X86Context other = ctx;
+    other.esi = ctx.edi;
+    other.edi = ctx.esi;
+    __imp__sub_00122200(ctx, base);
+    if (!(ctx.eax & 0xFFu)) return;
+    __imp__sub_00122200(other, base);  // same stack: the return address is still in place, the rest is scratch
+    if (other.eax & 0xFFu) ctx.eax &= ~0xFFu;
+}

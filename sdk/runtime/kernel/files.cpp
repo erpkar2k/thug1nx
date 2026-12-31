@@ -134,7 +134,19 @@ static uint64_t HostSize(const fs::path& p, std::error_code& ec) {
 static uint64_t HostTime(const fs::path& p) {
     struct stat st;
     if (::stat(p.c_str(), &st)) return 116444736000000000ull;
-    return uint64_t(st.st_mtime) * 10000000ull + 116444736000000000ull;
+    time_t t = st.st_mtime;
+    // libnx has no times for a folder (all zero), and titles date a save by its folder (XFindFirstSaveGame): every
+    // save would be from 1970. A save folder takes the time of its newest file.
+    struct stat meta;
+    if (S_ISDIR(st.st_mode) && !::stat((p / "SaveMeta.xbx").c_str(), &meta)) {
+        t = std::max(t, meta.st_mtime);
+        std::error_code ec;
+        for (fs::directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec)) {
+            struct stat s;
+            if (!::stat(it->path().c_str(), &s) && !S_ISDIR(s.st_mode)) t = std::max(t, s.st_mtime);
+        }
+    }
+    return uint64_t(t) * 10000000ull + 116444736000000000ull;
 }
 #else
 static uint64_t HostSize(const fs::path& p, std::error_code& ec) { return fs::file_size(p, ec); }
