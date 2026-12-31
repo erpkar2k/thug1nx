@@ -17,9 +17,9 @@ graphics API), DirectSound and the controllers.
 | Boot, intro movies (Bink), menus | ✅ |
 | Story mode, level loading, level changes | ✅ |
 | Music and sound (DirectSound, ADPCM streams) | ✅ |
-| Saving | ✅ (saved games in `hdd/E/UDATA/4156002d`). A freeze with two or more saves is fixed in the code; that fix still needs a test on a real Switch |
+| Saving | ✅ (saved games in `hdd/E/UDATA/4156002d`). The freeze with two or more saves is fixed, confirmed on a real Switch |
 | Characters (skinning), lighting | ✅ |
-| Performance | Mostly 44–60 fps on a real Switch in handheld mode. See [GRAPHICSMODS.md](GRAPHICSMODS.md), written for the THUG2 port |
+| Performance | About 58 fps on average on a real Switch in handheld mode, with dips to around 50 in the busiest scenes. See [GRAPHICSMODS.md](GRAPHICSMODS.md) (sections 1 to 8 were written for the THUG2 port) |
 | Online / System Link | ❌ (network is stubbed: link down) |
 | Tested on | Nintendo Switch with Atmosphère |
 

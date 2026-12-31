@@ -106,11 +106,29 @@ loading). THUG2's game logic and the render thread are CPU bound. The console's 
 The deko3d shader compiler (uam) runs on core 2. On first appearance a new effect still stutters once while its
 shader compiles; afterwards it is in `shadercache/`.
 
+## 9. Less repeated work per draw (THUG1)
+**Problem:** a 37 minute THUG1 session on a console (handheld) ran at 57 fps or more most of the time, but dropped to
+47–52 fps in scenes of about 2,000 draws. There the render thread needed 18–20 ms a frame, the game thread was nearly
+full too, and the GPU only 10–12 ms. The cost is the number of draws, so a lower resolution does not help.
+
+**Change:**
+- **GPU state:** a draw sets blending, depth, culling and vertex layout only when they differ from the draw before
+  (`BoundState`, `switch/gfx_common.h`). Clears, blits, a new target and a new work slot make the next draw set everything.
+- **Combiner constants:** kept while the 19 console colours they come from are the same (`CombinerMemo`).
+- **Shaders:** the previous draw's shaders are used again without a lookup when their keys are the same.
+- **Memory:** texture samples, cached geometry and resource headers are prefetched together instead of waited for one
+  by one.
+- **Clock reads:** the phases in the `perf:` lines are timed in one frame of eight, not at every draw of every frame.
+- **Checked** on a PC with the real state code against a simulated GPU: 1,000,000 random draws, no difference.
+  Measured on a console (handheld, one 3 minute session): 7–10% less render thread time per draw at 800–1,500 draws a
+  frame, about 3% in the only 10 s above 1,500. The average stayed at 58.4 fps, as before.
+- **Off:** `remember_state = false` (GPU state and combiner constants).
+
 ---
 
 ## Options in `thug2-settings.toml`
 `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_percent`, `texture_check_frames`, `state_tracking`,
-`draw_copy`, `reuse_constants`, `render_spin_us`, `anisotropic_filtering`. See the comments in the file.
+`draw_copy`, `reuse_constants`, `render_spin_us`, `remember_state`, `anisotropic_filtering`. See the comments in the file.
 
 ## Known limits and next steps
 - **Slow motion below 60 fps:** THUG2's game speed follows the frame rate. Anything under 60 fps shows as slow motion,

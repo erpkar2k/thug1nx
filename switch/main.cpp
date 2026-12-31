@@ -113,6 +113,7 @@ toml::table Table() {
                   {"profile", g_profile},
                   {"fps_counter", g_fps_counter},
                   {"reuse_constants", gpu::g_reuse_constants.load()},
+                  {"remember_state", gpu::g_remember_state.load()},
                   {"cpu_mhz", int64_t(host::ClockWanted("cpu"))},
                   {"gpu_mhz", int64_t(host::ClockWanted("gpu"))},
                   {"mem_mhz", int64_t(host::ClockWanted("mem"))}};
@@ -173,6 +174,7 @@ void Load() {
     g_profile = t["profile"].value_or(g_profile);
     g_fps_counter = t["fps_counter"].value_or(g_fps_counter);
     gpu::g_reuse_constants = t["reuse_constants"].value_or(gpu::g_reuse_constants.load());
+    gpu::g_remember_state = t["remember_state"].value_or(gpu::g_remember_state.load());
     for (const char* c : {"cpu", "gpu", "mem"})
         host::SetClockWanted(c, t[std::string(c) + "_mhz"].value_or(host::ClockWanted(c)));
     for (const Option& o : kGame.options) {

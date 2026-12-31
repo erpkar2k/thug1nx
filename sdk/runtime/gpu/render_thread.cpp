@@ -132,7 +132,23 @@ bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
     return i == n || !std::memcmp(a + i, b + i, n - i);
 }
 
+#ifdef __SWITCH__
+// THUG1 perf: read twice for every draw: the CPU's own counter (19.2 MHz), without the C library's clock_gettime
+struct Clock {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<Clock>;
+    static constexpr bool is_steady = true;
+    static time_point now() noexcept {
+        uint64_t t;
+        asm volatile("mrs %0, cntpct_el0" : "=r"(t));
+        return time_point(duration(rep(t * 625 / 12)));
+    }
+};
+#else
 using Clock = std::chrono::steady_clock;
+#endif
 uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count()); }
 
 #ifdef __SWITCH__
@@ -164,6 +180,12 @@ public:
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
         auto t = Clock::now();
         g_perf_draws++;
+        // THUG1 perf (GRAPHICSMODS.md): the headers and indices this draw is about to read, asked for together
+        if (indices) __builtin_prefetch(indices), __builtin_prefetch(indices + 64);
+        for (uint32_t tex : s.textures)
+            if (tex) __builtin_prefetch(kernel::HostPtr(tex));
+        for (const auto& st : s.streams)
+            if (st.vb) __builtin_prefetch(kernel::HostPtr(st.vb));
         SendState(s);
         Cmd c{Op::Draw};
         c.a = prim;

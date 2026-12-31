@@ -18,6 +18,13 @@ void Color(uint32_t argb, float* o) {
     o[3] = (argb >> 24) / 255.0f;
 }
 
+// THUG1 perf (GRAPHICSMODS.md): asks for the cache lines of [p, p + n) ahead of reading them; never faults, reads nothing
+inline void Prefetch(const void* p, size_t n = 1) {
+    const char* c = static_cast<const char*>(p);
+    for (size_t i = 0; i < n; i += 64) __builtin_prefetch(c + i);
+    __builtin_prefetch(c + n - 1);
+}
+
 // D3DCMP_NEVER 0x200 to ALWAYS 0x207: the shaders and both APIs take this order
 uint32_t CmpIndex(uint32_t v) { return v >= 0x200 && v <= 0x207 ? v - 0x200 : 7; }
 
@@ -217,6 +224,8 @@ uint64_t MemSigSampled(uint32_t data, uint32_t total) {
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
     uint64_t sig = Hash(&total, sizeof(total), 0x5A3D);
     if (total <= kSamples * kBytes) return Hash(p, total, sig);
+    // THUG1 perf: the samples lie far apart in cold memory, so all of them are asked for before the first is read
+    for (uint32_t i = 0; i < kSamples; i++) Prefetch(p + uint64_t(total - kBytes) * i / (kSamples - 1), kBytes);
     for (uint32_t i = 0; i < kSamples; i++)
         sig = Hash(p + uint64_t(total - kBytes) * i / (kSamples - 1), kBytes, sig);
     return sig;
@@ -276,7 +285,7 @@ bool SameTexture(const Tex& tx, const TextureDesc& d) {
 }
 
 struct StagePalette {
-    uint32_t colours[256] = {};
+    uint32_t colours[256];  // THUG1 perf: set only for a P8 texture (va != 0), not cleared for every other one
     uint32_t va = 0;
     uint64_t hash = 0;
 };
@@ -288,6 +297,7 @@ void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePale
     palette.va = mem::VirtualFromPhysical(kernel::R32(header + kPaletteData));
     uint32_t size_code = kernel::R32(header + kPaletteCommon) >> kPaletteSizeShift;
     size_t bytes = (std::size(palette.colours) >> size_code) * sizeof(uint32_t);
+    std::memset(palette.colours, 0, sizeof(palette.colours));
     std::memcpy(palette.colours, kernel::HostPtr(palette.va), bytes);
     palette.hash = Hash(palette.colours, sizeof(palette.colours));
 }
@@ -380,6 +390,75 @@ void FillCombinerConstants(const State& s, DrawConstants& c) {
     Color(SimpleState(s, kMPsFinalConstant0), c.pc[16]);
     Color(SimpleState(s, kMPsFinalConstant1), c.pc[17]);
     Color(s.rs[kRsTextureFactor], c.tfactor);
+}
+
+// THUG1 perf (GRAPHICSMODS.md): the combiner constants made last and the console colours they came from. 19 colours
+// are 76 divisions, and most draws have the same ones as the draw before.
+struct CombinerMemo {
+    static constexpr int kInputs = 19;
+    bool valid = false;
+    uint32_t in[kInputs] = {};
+    float pc[18][4] = {}, tfactor[4] = {};
+};
+void FillCombinerConstants(const State& s, DrawConstants& c, CombinerMemo& m) {
+    static_assert(sizeof(m.pc) == sizeof(c.pc) && sizeof(m.tfactor) == sizeof(c.tfactor));
+    uint32_t in[CombinerMemo::kInputs];
+    for (int i = 0; i < 8; i++) {
+        in[i] = SimpleState(s, kMPsConstant0 + i * 4);
+        in[8 + i] = SimpleState(s, kMPsConstant1 + i * 4);
+    }
+    in[16] = SimpleState(s, kMPsFinalConstant0);
+    in[17] = SimpleState(s, kMPsFinalConstant1);
+    in[18] = s.rs[kRsTextureFactor];
+    if (!m.valid || std::memcmp(m.in, in, sizeof(in))) {
+        FillCombinerConstants(s, c);
+        std::memcpy(m.in, in, sizeof(in));
+        std::memcpy(m.pc, c.pc, sizeof(m.pc));
+        std::memcpy(m.tfactor, c.tfactor, sizeof(m.tfactor));
+        m.valid = true;
+        return;
+    }
+    std::memcpy(c.pc, m.pc, sizeof(m.pc));
+    std::memcpy(c.tfactor, m.tfactor, sizeof(m.tfactor));
+}
+
+// THUG1 perf (GRAPHICSMODS.md): everything BindState reads. The same key as the draw before, with nothing else
+// recorded in between, means the GPU already has the state it would set.
+struct BoundState {
+    uint32_t regs = 0, buffers = 0, topology = 0;
+    uint32_t elements[16] = {}, strides[16] = {};
+    uint32_t blend[7] = {}, raster[6] = {}, depth[7] = {}, stencil[8] = {};
+    bool operator==(const BoundState& o) const { return !std::memcmp(this, &o, sizeof(o)); }
+};
+static_assert(std::has_unique_object_representations_v<BoundState>);
+BoundState MakeBoundState(const State& s, const Assembled& a, bool has_ds, uint32_t ds_w, uint32_t ds_gw) {
+    BoundState k;
+    k.regs = a.regs;
+    k.buffers = a.buffer_count;
+    k.topology = uint32_t(a.topology);
+    for (uint32_t r = 0; r < 16; r++) {
+        if (!((a.regs >> r) & 1)) continue;
+        const VertexElement& e = a.elements[r];
+        k.elements[r] = uint32_t(e.format) | uint32_t(e.buffer) << 8 | uint32_t(e.offset) << 16;
+    }
+    for (uint32_t i = 0; i < a.buffer_count; i++) k.strides[i] = a.buffers[i].stride;
+    const uint32_t blend[] = {SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend),   SimpleState(s, kMDestBlend),
+                              SimpleState(s, kMBlendOp),     SimpleState(s, kMBlendColor), SimpleState(s, kMColorWriteEnable), 0};
+    const uint32_t raster[] = {s.rs[kRsCullMode], s.rs[kRsFillMode], SimpleState(s, kMSolidOffsetEnable),
+                               SimpleState(s, kMDepthOffset), SimpleState(s, kMSlopeScale), 0};
+    uint32_t zscale;
+    std::memcpy(&zscale, &s.zscale, 4);
+    const uint32_t depth[] = {has_ds, ds_w, ds_gw, zscale, s.rs[kRsZEnable], SimpleState(s, kMZWriteEnable), SimpleState(s, kMZFunc)};
+    const uint32_t stencil[] = {s.rs[kRsStencilEnable],         s.rs[kRsStencilFail],          SimpleState(s, kMStencilZFail),
+                                SimpleState(s, kMStencilPass),  SimpleState(s, kMStencilFunc), SimpleState(s, kMStencilWriteMask),
+                                SimpleState(s, kMStencilRef),   SimpleState(s, kMStencilMask)};
+    static_assert(sizeof(blend) == sizeof(k.blend) && sizeof(raster) == sizeof(k.raster) &&
+                  sizeof(depth) == sizeof(k.depth) && sizeof(stencil) == sizeof(k.stencil));
+    std::memcpy(k.blend, blend, sizeof(blend));
+    std::memcpy(k.raster, raster, sizeof(raster));
+    std::memcpy(k.depth, depth, sizeof(depth));
+    std::memcpy(k.stencil, stencil, sizeof(stencil));
+    return k;
 }
 
 constexpr float kGlowBoxTexels = 3.0f;

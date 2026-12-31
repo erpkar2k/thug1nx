@@ -587,6 +587,18 @@ private:
     enum Phase { kPhAssemble, kPhShaders, kPhPipeline, kPhUpload, kPhSets, kPhRecord, kPhAcquire, kPhReset, kPhPresent,
                  kPhTargets, kPhTextures, kPhConstants, kPhases };
     uint64_t phase_ns_[kPhases] = {};
+    // THUG1 perf: a draw reads the clock 13 times, so the draws of one frame in kPhaseEvery are timed, not all
+    static constexpr uint64_t kPhaseEvery = 8;
+    bool phase_timed_ = true;
+    uint64_t phase_frames_ = 0;
+    // THUG1 perf (GRAPHICSMODS.md): what the last draw made, used again while its inputs are the same
+    CombinerMemo combiner_memo_;
+    BoundState bound_;
+    bool bound_valid_ = false;  // false once anything but a draw may have changed the GPU's state
+    PixelKey last_pk_;
+    uint64_t last_pkey_ = 0, last_ph_ = 0, last_vkey_ = 0, last_vh_ = 0;
+    const DkShader *last_ps_ = nullptr, *last_vs_ = nullptr;
+    uint64_t bound_reused_ = 0, bound_set_ = 0;
     uint64_t const_reused_ = 0, const_uploaded_ = 0, upload_bytes_ = 0;
     uint64_t stage_memo_hits_ = 0, stage_memo_misses_ = 0;
     uint64_t sig_bytes_ = 0, tex_uploads_ = 0, tex_upload_bytes_ = 0;
@@ -858,6 +870,7 @@ bool DekoBackend::GeoLookup(const void* src, uint32_t bytes, DkGpuAddr& out) {
     const uint8_t* p = static_cast<const uint8_t*>(src);
     uint64_t key = GeoKey(p, bytes);
     if (auto it = geo_.find(key); it != geo_.end()) {
+        Prefetch(geo_shadow_.data() + it->second.off, std::min<uint32_t>(bytes, 256));
         if (it->second.bytes == bytes && std::memcmp(geo_shadow_.data() + it->second.off, p, bytes) == 0) {
             out = geo_gpu_ + it->second.off;
             geo_hits_++;
@@ -967,6 +980,7 @@ void DekoBackend::BeginWork() {
         retired_desc_[slot].clear();
     }
     upload_gen_++;
+    bound_valid_ = false;
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
     core_.BindDescriptors();
@@ -1067,6 +1081,7 @@ void DekoBackend::BeginRender(Image* color, Image* depth) {
     if (depth) View(*depth, dv, true);
     const DkImageView* colors[] = {&cv};
     dkCmdBufBindRenderTargets(Cb(), colors, color ? 1 : 0, depth ? &dv : nullptr);
+    bound_valid_ = false;
     rendering_ = true;
     rend_color_ = color;
     rend_depth_ = depth;
@@ -1133,10 +1148,18 @@ const DkShader* DekoBackend::Module(const std::string& src, const char* entry, v
 }
 
 void DekoBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
+    if (last_vs_ && sh.vkey == last_vkey_) {
+        sh.vh = last_vh_;
+        sh.vs = last_vs_;
+        return;
+    }
     if (auto it = shader_src_.find(sh.vkey); it != shader_src_.end()) {
         sh.vh = it->second;
         auto m = shaders_.find(sh.vh);
         sh.vs = m != shaders_.end() && m->second.ok ? &m->second.shader : nullptr;
+        last_vkey_ = sh.vkey;
+        last_vh_ = sh.vh;
+        last_vs_ = sh.vs;
         return;
     }
     std::string src = VertexHlsl(s, a, sh);
@@ -1278,6 +1301,7 @@ Target* DekoBackend::EnsureTarget(const Surface& s, bool depth) {
     BeginRender(depth ? nullptr : &ref.img, depth ? &ref.img : nullptr);
     Barrier();
     SetScissor(0, 0, int32_t(ref.w), int32_t(ref.h));
+    bound_valid_ = false;
     if (depth) dkCmdBufClearDepthStencil(Cb(), true, 1.0f, 0xFF, 0);
     else dkCmdBufClearColorFloat(Cb(), 0, DkColorMask_RGBA, 0, 0, 0, 0);
     return &ref;
@@ -1342,6 +1366,7 @@ void DekoBackend::Blit(Image& dst, int32_t x, int32_t y, uint32_t w, uint32_t h,
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, cb.gpu, kUboRange);
     const DkResHandle tex[2] = {dkMakeTextureHandle(src.desc, linear_), dkMakeTextureHandle(lut_.desc, point_)};
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, tex, 2);
+    bound_valid_ = false;
     DkRasterizerState rs;
     dkRasterizerStateDefaults(&rs);
     rs.cullMode = DkFace_None;
@@ -1406,6 +1431,7 @@ bool DekoBackend::DepthCopy(const State& s) {
     DkCmdBuf cmd = Cb();
     const DkShader* pair[] = {vs, ps};
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, pair, 2);
+    bound_valid_ = false;
     const DkResHandle tex = dkMakeTextureHandle(src.img.desc, point_);
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, &tex, 1);
     DkRasterizerState rs;
@@ -1584,7 +1610,7 @@ uint32_t DekoBackend::BindGuestTexture(const State& s, int stage, const TextureD
     Tex& tx = textures_[key];
     bool same = SameTexture(tx, d);
     if (!same && !CreateTexture(tx, d, fi, key)) return 0;
-    Tex& t = textures_[key];
+    Tex& t = same ? tx : textures_[key];
     if (t.frame != presents_ + 1 || !same || t.palette != palette.hash) {
         t.frame = presents_ + 1;
         t.palette = palette.hash;
@@ -1784,8 +1810,11 @@ void DekoBackend::BindState(const State& s, const Assembled& a, const DrawShader
 void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     DK_GATE();
     if (DepthCopy(s)) return;
-    uint64_t t = TickNs(), t2;
+    const bool timed = phase_timed_;
+    auto tick = [timed] { return timed ? TickNs() : 0; };
+    uint64_t t = tick(), t2;
     auto phase = [&](Phase p) {
+        if (!timed) return;
         t2 = TickNs();
         phase_ns_[p] += t2 - t;
         t = t2;
@@ -1813,21 +1842,37 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) return;
     phase(kPhTextures);
     PixelKey pk = MakePixelKey(s, stages.info);
-    sh.pkey = Hash(&pk, sizeof(pk));
-    EnsurePixelShader(pk, sh);
+    if (last_ps_ && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
+        sh.pkey = last_pkey_;
+        sh.ph = last_ph_;
+        sh.ps = last_ps_;
+    } else {
+        sh.pkey = Hash(&pk, sizeof(pk));
+        EnsurePixelShader(pk, sh);
+        std::memcpy(&last_pk_, &pk, sizeof(pk));
+        last_pkey_ = sh.pkey;
+        last_ph_ = sh.ph;
+        last_ps_ = sh.ps;
+    }
     if (!sh.vs || !sh.ps) return;
     phase(kPhShaders);
 
     GuestExtent size;
     SurfaceSize(draw_rt_ ? s.rt : s.zs, size.w, size.h);
-    DrawConstants c{};
+    // THUG2 perf (GRAPHICSMODS.md): the fixed function block (wv to lt) is read only by the fixed function vertex
+    // shader of a transformed draw (gpu/shaders.cpp FixedVertexHlsl); other draws clear, compare and upload what lies
+    // before it
+    const size_t dc_bytes = sh.fixed_transform ? sizeof(DrawConstants) : offsetof(gpu::DrawConstants, wv);
+    DrawConstants c;
+    std::memset(&c, 0, dc_bytes);
     FillSurfaceConstants(s, size, c);
     if (a.topology == Topology::Points) {
         const Target* pt = draw_rt_ ? draw_rt_ : draw_ds_;
         c.surf[3] = pt && pt->gw ? float(pt->w) / float(pt->gw) : 1.0f;
     }
     FillFogConstants(s, c);
-    FillCombinerConstants(s, c);
+    if (gpu::g_remember_state) FillCombinerConstants(s, c, combiner_memo_);
+    else FillCombinerConstants(s, c);
     FillTextureConstants(s, stages, c);
     if (sh.fixed_transform) {
         FillTransformConstants(s, size, c);
@@ -1840,22 +1885,19 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     bool vcached[16] = {};
     uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);
     DkGpuAddr icached = 0;
-    uint64_t t_up0 = TickNs();  // THUG2 perf: the upload phase in three parts (perf: upload split)
+    uint64_t t_up0 = tick();  // THUG2 perf: the upload phase in three parts (perf: upload split)
     for (uint32_t i = 0; i < a.buffer_count; i++) vcached[i] = GeoLookup(a.buffers[i].src, a.buffers[i].bytes, vbuf[i]);
     bool ihit = a.index_count && GeoLookup(a.index_src, ibytes, icached);
     // everything uploaded before the targets are bound: a full ring ends the slot, which drops the bound state
     uint32_t need = 2 * kUboRange + 1024 + (ihit ? 0 : a.index_count * 4) + 16;
     for (uint32_t i = 0; i < a.buffer_count; i++) need += vcached[i] ? 0 : a.buffers[i].bytes + 16;
     if (core_.UploadFree() < need) Submit(false);
-    uint64_t t_up1 = TickNs();
+    uint64_t t_up1 = tick();
     // THUG2 perf: with the render thread counting the changes, the vertex constants go to vsc_gpu_ by command (below)
     const bool vsc_push = vsc_gpu_ && gpu::g_vsc_gen;
     Upload vc = vsc_push ? Upload{} : ConstantsReused(last_vsc_, s.vsc.data(), sizeof(s.vsc), gpu::g_vsc_gen);
-    // THUG2 perf (GRAPHICSMODS.md): the fixed function block (wv to lt) is read only by the fixed function vertex
-    // shader of a transformed draw (gpu/shaders.cpp FixedVertexHlsl); other draws compare and upload what lies before it
-    const size_t dc_bytes = sh.fixed_transform ? sizeof(c) : offsetof(gpu::DrawConstants, wv);
     Upload dc = ConstantsReused(sh.fixed_transform ? last_dc_fixed_ : last_dc_, &c, dc_bytes);
-    uint64_t t_up2 = TickNs();
+    uint64_t t_up2 = tick();
     for (uint32_t i = 0; i < a.buffer_count; i++) {
         if (vcached[i]) continue;
         const VertexBuffer& b = a.buffers[i];
@@ -1872,7 +1914,7 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
         std::memcpy(ib.cpu, a.index_src, ibytes);
         upload_bytes_ += ibytes;
     }
-    uint64_t t_up3 = TickNs();
+    uint64_t t_up3 = tick();
     up_geo_ns_ += t_up1 - t_up0;
     up_const_ns_ += t_up2 - t_up1;
     up_copy_ns_ += t_up3 - t_up2;
@@ -1917,7 +1959,15 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     }
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, tex, 4);
     phase(kPhPipeline);
-    BindState(s, a, sh);
+    const BoundState now = MakeBoundState(s, a, draw_ds_ != nullptr, draw_ds_ ? draw_ds_->w : 0, draw_ds_ ? draw_ds_->gw : 0);
+    if (bound_valid_ && gpu::g_remember_state && now == bound_) {
+        bound_reused_++;
+    } else {
+        BindState(s, a, sh);
+        bound_ = now;
+        bound_valid_ = true;
+        bound_set_++;
+    }
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
     SetViewport(0, 0, W, H);
@@ -1971,6 +2021,7 @@ void DekoBackend::ClearTarget(Target& t, const State& s, uint32_t count, const u
     }
     t.drawn = true;
     if (rs.empty()) return;
+    bound_valid_ = false;
     if (t.depth) {
         bool cz = flags & kClearZ, cs = flags & kClearStencil;
         if (!cz && !cs) return;
@@ -2396,6 +2447,7 @@ void DekoBackend::Present(const Surface& front) {
     uint64_t ta = TickNs();
     int image = swapchain_.Acquire();
     phase_ns_[kPhAcquire] += TickNs() - ta;
+    bound_valid_ = false;
     UpdateHud();
     DrawFrame(t, image);
     uint64_t tp = TickNs();
@@ -2409,6 +2461,8 @@ void DekoBackend::Present(const Surface& front) {
     phase_ns_[kPhReset] += TickNs() - tr;
     ReleaseOldTextures();
     LogPerf();
+    phase_timed_ = presents_ % kPhaseEvery == 0;
+    if (phase_timed_) phase_frames_++;
     ApplySettings();
 }
 
@@ -2449,9 +2503,13 @@ void DekoBackend::LogPerf() {
     LOGR("perf: ms a frame: rec %.2f, wait %.2f (%.2f/%.2f/%.2f/%.2f/%.2f/%.2f), rt %.2f, gpu %.2f, idle %.2f; "
          "%.0f draws, %.0f waits a frame",
          rec, wait, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], rt, gpu_ms, idle, draws, waits);
+    const double nt = double(std::max<uint64_t>(phase_frames_, 1));
+    phase_frames_ = 0;
     double ph[kPhases];
     for (int i = 0; i < kPhases; i++) {
-        ph[i] = double(phase_ns_[i]) / 1e6 / n;
+        // a draw's phases are timed in one frame of kPhaseEvery, the frame's own three in every one
+        bool each = i == kPhAcquire || i == kPhReset || i == kPhPresent;
+        ph[i] = double(phase_ns_[i]) / 1e6 / (each ? n : nt);
         phase_ns_[i] = 0;
     }
     double reused = const_reused_ + const_uploaded_ ? 100.0 * double(const_reused_) / double(const_reused_ + const_uploaded_) : 0;
@@ -2465,6 +2523,8 @@ void DekoBackend::LogPerf() {
          barriers_frag_ / n);
     compiles_ = compile_ns_ = 0;
     upload_bytes_ = 0;
+    LOGR("perf: draw state still set %.0f%%", bound_reused_ + bound_set_ ? 100.0 * double(bound_reused_) / double(bound_reused_ + bound_set_) : 0.0);
+    bound_reused_ = bound_set_ = 0;
     LOGR("perf: texture stages remembered %.0f%%, upload ring %s",
          stage_memo_hits_ + stage_memo_misses_ ? 100.0 * double(stage_memo_hits_) / double(stage_memo_hits_ + stage_memo_misses_) : 0.0,
          core_.config().upload_cached ? "cached" : "uncached");
@@ -2487,7 +2547,7 @@ void DekoBackend::LogPerf() {
     }
     {
         LOGR("perf: upload split ms a frame: geometry cache %.2f, constants %.2f, ring copies %.2f; vertex constants pushed %.0f times, %.1f KB",
-             double(up_geo_ns_) / 1e6 / n, double(up_const_ns_) / 1e6 / n, double(up_copy_ns_) / 1e6 / n,
+             double(up_geo_ns_) / 1e6 / nt, double(up_const_ns_) / 1e6 / nt, double(up_copy_ns_) / 1e6 / nt,
              double(vsc_pushes_) / n, double(vsc_pushed_bytes_) / 1024 / n);
         vsc_pushes_ = vsc_pushed_bytes_ = 0;
         up_geo_ns_ = up_const_ns_ = up_copy_ns_ = 0;

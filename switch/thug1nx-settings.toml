@@ -46,6 +46,10 @@ draw_copy = true
 # Performance: constants equal to the previous draw's are reused instead of uploaded again.
 reuse_constants = true
 
+# Performance: the GPU state a draw set is kept while the next draw needs the same. If shapes or colours look wrong,
+# try false.
+remember_state = true
+
 # Performance (experimental): microseconds the render thread waits awake before sleeping. 0 = sleep at once.
 render_spin_us = 200
 

@@ -76,6 +76,8 @@ inline std::atomic<uint32_t> g_render_spin_us{0};
 // THUG2 perf (GRAPHICSMODS.md): counts the changes the render thread applied to State::vsc (every one comes as a delta
 // of bytes that differ). Read and written on the render thread only; 0: not counted (no render thread).
 inline uint64_t g_vsc_gen = 0;
+// THUG1 perf (GRAPHICSMODS.md): deko3d keeps what a draw set and made while the next draw's inputs are the same
+inline std::atomic<bool> g_remember_state{true};
 // THUG2 perf: the byte range of State::vsc those changes touched since the backend last took it ([lo, hi), empty when
 // lo >= hi); render thread only. deko3d pushes just that range into its vertex constant buffer (GRAPHICSMODS.md).
 inline uint32_t g_vsc_dirty_lo = ~0u, g_vsc_dirty_hi = 0;
