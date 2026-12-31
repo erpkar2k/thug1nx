@@ -52,3 +52,13 @@ CLAUDE.local.md
 /pc/
 /tools/build_pc.cmd
 /switch/mvp05-settings.toml
+
+# a scan of the game's disc label and the THUG2 logo (Activision artwork): kept local
+/switch/icon.png
+/hero.png
+
+# trial configs and signatures from the move to THUG1: game/config/game.toml and sdk/xdk/5659 are the ones in use
+/game/config/thug1.toml
+/game/config/thug1-5849.toml
+/game/config/thug2.toml.bak
+/xdk-test/

@@ -1,17 +1,13 @@
-# thug2-nx
+# thug1nx
 
-<p align="center">
-  <img src="hero.png" />
-</p>
-
-**Tony Hawk's Underground 2** (original Xbox, 2004) on the **Nintendo Switch**, statically recompiled from the Xbox
+**Tony Hawk's Underground** (original Xbox, 2003) on the **Nintendo Switch**, statically recompiled from the Xbox
 executable into a native ARM64 homebrew program (`.nro`). No emulator: the game's x86 code was translated to C++ ahead
 of time, and a runtime stands in for the Xbox kernel, Direct3D 8 (drawn with **deko3d**, the Switch's own low level
 graphics API), DirectSound and the controllers.
 
 > [!IMPORTANT]
 > This repository contains **no game files and no code generated from them**. You need your own legally obtained
-> copy of *Tony Hawk's Underground 2* for the original Xbox (title ID `4156003C`, XDK 5849): its `default.xbe` and
+> copy of *Tony Hawk's Underground* for the original Xbox (USA, title ID `4156002D`, XDK 5659): its `default.xbe` and
 > data folders, or a disc image. The recompiled code is generated on your own PC from your own XBE.
 
 ## Status
@@ -19,19 +15,19 @@ graphics API), DirectSound and the controllers.
 | Area | State |
 |---|---|
 | Boot, intro movies (Bink), menus | ✅ |
-| Story mode, level loading, level changes | ✅ (Training, Boston tested) |
+| Story mode, level loading, level changes | ✅ |
 | Music and sound (DirectSound, ADPCM streams) | ✅ |
-| Saving | ✅ (saved games in `hdd/E/UDATA/4156003c`) |
+| Saving | ✅ (saved games in `hdd/E/UDATA/4156002d`). A freeze with two or more saves is fixed in the code; that fix still needs a test on a real Switch |
 | Characters (skinning), lighting | ✅ |
-| Performance (V1 handheld) | 56–60 fps most of the time in Eden, short dips into the low 50s in the heaviest Boston scenes. See [GRAPHICSMODS.md](GRAPHICSMODS.md) |
+| Performance | Mostly 44–60 fps on a real Switch in handheld mode. See [GRAPHICSMODS.md](GRAPHICSMODS.md), written for the THUG2 port |
 | Online / System Link | ❌ (network is stubbed: link down) |
-| Tested on | Eden emulator (handheld, accurate CPU). Not yet measured on real hardware |
+| Tested on | Nintendo Switch with Atmosphère |
 
 ## How it works
 
 ```
  default.xbe (x86, your copy)
-      │  xbe_symbols  ── finds the XDK library functions the runtime replaces (signatures for XDK 5849)
+      │  xbe_symbols  ── finds the XDK library functions the runtime replaces (signatures for XDK 5659)
       │  xbe_recomp   ── decodes every function (Zydis) and writes it as C++ (64 files, ~100 MB)
       ▼
  game/generated/game/*.cpp ──┐
@@ -39,7 +35,7 @@ graphics API), DirectSound and the controllers.
  switch/      (libnx host: deko3d renderer, audio renderer, HID input, threads, clocks)
       │  devkitA64 GCC, -O2, statically linked
       ▼
- thug2.nro  (ARM64, runs on Horizon via the homebrew loader)
+ thug1nx.nro  (ARM64, runs on Horizon via the homebrew loader)
 ```
 
 **Recompiled game code.** Every x86 instruction becomes C++ that operates on an `X86Context` (registers, flags, x87
@@ -49,7 +45,7 @@ replaceable: hooks and HLE functions override them by name.
 
 **Xbox kernel.** Threads (pthreads), events, timers, DPCs and APCs, files (SD card, or a disc image), memory, crypto
 and the EEPROM are implemented in `sdk/runtime/kernel`. Files opened for asynchronous I/O report `STATUS_PENDING` as
-the console's do: THUG2's music streamer relies on it.
+the console's do: THUG2's music streamer, which this port started from, relies on it.
 
 **Direct3D 8.** The XDK functions that matter (draws, state, shaders, surfaces, push buffers) are replaced at the API
 level. Raw NV2A commands the game writes itself, for example the vertex shader constants of its skinning, are read
@@ -115,7 +111,7 @@ would drop them. For a fresh config:
 ### 4. The NRO
 In the devkitPro MSYS2 shell:
 ```bash
-JOBS=12 ./switch/build.sh            # build-switch/thug2.nro
+JOBS=12 ./switch/build.sh            # build-switch/thug2.nro (the target kept its THUG2 name; packaging renames it)
 TARGET=thug2_host_check ./switch/build.sh   # only the runtime and host, without the recompiled code
 VERBOSE=ON ./switch/build.sh         # every log level
 ```
@@ -123,25 +119,34 @@ A full build takes about 5 minutes with 12 jobs. Lower `JOBS` if GCC runs out of
 
 ### 5. Package
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\package_switch.ps1   # switch_sd\switch\thug2\
+powershell -ExecutionPolicy Bypass -File tools\package_switch.ps1   # switch_sd\switch\thug1nx\
 ```
 
 ## Installing
 
+### With the installer (Windows)
+Build the NRO first: it holds code translated from the game's executable, so it is not in this repository. Then put the
+SD card in the PC and run `install.cmd`. It asks for the card and for **your own** game files (a folder with
+`default.xbe` and `data\`, or an `.iso`), checks that they are the right game, and copies everything into place.
+Run it again to update: saves and settings on the card are kept. For no questions:
+```powershell
+.\install.cmd -Target E:\ -Game D:\thug1
+```
+
 ### Switch (Atmosphère)
 ```
-sdmc:/switch/thug2/thug2.nro
-sdmc:/switch/thug2/thug2-settings.toml
-sdmc:/switch/thug2/game/            <- default.xbe + data\ from your disc, or the .iso
+sdmc:/switch/thug1nx/thug1nx.nro
+sdmc:/switch/thug1nx/thug1nx-settings.toml
+sdmc:/switch/thug1nx/game/            <- default.xbe + data\ from your disc, or the .iso
 ```
-- Start it in **title mode**: hold **R** while starting any installed game, then pick THUG2 in the homebrew menu.
+- Start it in **title mode**: hold **R** while starting any installed game, then pick thug1nx in the homebrew menu.
   Applet mode (album) does not have enough memory.
 - For a forwarder, pick the **39-bit** address space: the game reserves 4 GB of addresses for the Xbox's memory.
-- Logs: `sdmc:/switch/thug2/logs/thug2.log`. Saves: `sdmc:/switch/thug2/hdd/`.
+- Logs: `sdmc:/switch/thug1nx/logs/thug1nx.log`. Saves: `sdmc:/switch/thug1nx/hdd/`.
 
 ### Eden (emulator)
-Copy the same folder into Eden's SD card (`%APPDATA%\eden\sdmc\switch\thug2\`) and open `thug2.nro` with Eden
-(drag and drop, or `eden.exe <path to thug2.nro>`).
+Copy the same folder into Eden's SD card (`%APPDATA%\eden\sdmc\switch\thug1nx\`) and open `thug1nx.nro` with Eden
+(drag and drop, or `eden.exe <path to thug1nx.nro>`).
 
 ## Controls
 
@@ -170,7 +175,7 @@ Up to 4 controllers (handheld Joy-Cons, a pair or a Pro Controller as player 1).
 numbers are averaged over half a second. The game also sees + and − pressed, so it may pause.
 
 ## Settings
-`thug2-settings.toml` next to the NRO. Every option is commented in the file. The most useful:
+`thug1nx-settings.toml` next to the NRO. Every option is commented in the file. The most useful:
 
 | Setting | Effect |
 |---|---|
@@ -182,7 +187,7 @@ numbers are averaged over half a second. The game also sees + and − pressed, s
 | `fps_counter = true` | FPS and frame time counter at the top right from the start (+ and − held for 3 s toggle it) |
 
 ## Debugging
-- `logs/thug2.log`:
+- `logs/thug1nx.log`:
   - every 10 s, `perf:` lines (fps, render thread phases, upload split, geometry cache)
   - CPU core placement (`cores: …`)
   - guest traps (`indirect call to … has no recompiled function`: add the address as `[[function]]` in
@@ -195,7 +200,7 @@ numbers are averaged over half a second. The game also sees + and − pressed, s
 | Path | What |
 |---|---|
 | `switch/` | The Switch host: startup and settings (`main.cpp`), deko3d renderer (`deko.cpp`, `dk_core.*`, `dk_glsl.*`, `vk_shader.*`), audio, input, clocks, core placement, profiler, overlays |
-| `sdk/` | The recompilation SDK: recompiler, XDK signatures (`xdk/5849`), runtime (kernel, D3D8, DirectSound, render thread) |
+| `sdk/` | The recompilation SDK: recompiler, XDK signatures (`xdk/5659`), runtime (kernel, D3D8, DirectSound, render thread) |
 | `game/` | `config/game.toml` (recompiler input with the hand-made entries), `src/` (game info, hooks) |
 | `tools/` | Build and package scripts |
 | `third_party/` | Zydis, toml++, glslang, SPIRV-Cross, uam, Dear ImGui, SDL3, Vulkan headers |
@@ -203,6 +208,7 @@ numbers are averaged over half a second. The game also sees + and − pressed, s
 
 ## Credits
 - **[XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp)** (recompiler and runtime): TGP482.
+- **[thug2-nx](https://github.com/ip-xc/thug2-nx)** (the THUG2 port this one is based on): ip-xc.
 - **[mvp-nx](https://github.com/xsaja/mvp-nx)** (the Switch layer and deko3d renderer this port starts from): xsaja.
   It credits ChanseyIsTheBest, maddog847, gerisson1996 (BLACK-NX-PORT), RanggaCasper, StevensND, R-drg and others.
 - **[deko3d](https://github.com/devkitPro/deko3d)** and **[uam](https://github.com/devkitPro/uam)**: fincs.
@@ -213,6 +219,6 @@ numbers are averaged over half a second. The game also sees + and − pressed, s
 The code in this repository is released under the **GPL-3.0** ([LICENSE](LICENSE)), as mvp-nx, which it is based on.
 Third-party parts keep their own licenses ([THIRD_PARTY.txt](THIRD_PARTY.txt)).
 
-<sub>Tony Hawk's Underground 2 © 2004 Activision Publishing, Inc. This is an unofficial fan project, not affiliated
+<sub>Tony Hawk's Underground © 2003 Activision Publishing, Inc. This is an unofficial fan project, not affiliated
 with Activision, Neversoft, Microsoft or Nintendo. The NRO contains code translated from the game's executable but no
 game data. You need your own legally obtained copy.</sub>
