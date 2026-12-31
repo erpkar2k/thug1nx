@@ -19,7 +19,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr uint32_t kTitleId = 0x4156003Cu;  // THUG2
+constexpr uint32_t kTitleId = 0x4156002Du;  // THUG1
 
 // the game's folder beside the program, and an assets folder in it (a copy of the Windows package's layout)
 std::vector<fs::path> AssetFolders() { return {ExeDir() / "game", ExeDir() / "game" / "assets"}; }

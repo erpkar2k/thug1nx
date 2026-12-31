@@ -1,6 +1,6 @@
-// The Switch host: the applet's loop, the settings and folders under sdmc:/switch/thug2, the screen size; the game is
+// The Switch host: the applet's loop, the settings and folders under sdmc:/switch/thug1nx, the screen size; the game is
 // described by app::kGame (game/src/common/game_info.cpp). BLACK-NX-PORT's switch/main.cpp with MVP's settings
-// (xbox_720p) and title mode check. Adapted for THUG2 (title 4156003C).
+// (xbox_720p) and title mode check. Adapted for THUG1NX (title 4156002D).
 #include <switch.h>
 
 #include <algorithm>
@@ -34,7 +34,7 @@
 
 namespace {
 
-constexpr const char* kDir = "sdmc:/switch/thug2";
+constexpr const char* kDir = "sdmc:/switch/thug1nx";
 
 std::atomic<uint32_t> g_surface_epoch{0};
 AppletOperationMode g_op_mode = AppletOperationMode_Handheld;  // the console's real mode
@@ -70,11 +70,11 @@ std::string g_renderer = "deko3d";
 bool g_dk_cached_upload = true;
 // texture_check_frames: a texture nobody locked is hashed whole once in this many frames, sampled in the others
 uint32_t g_texture_check_frames = 8;
-// THUG2 geometry_cache: vertex and index data that did not change drawn from a GPU copy (GRAPHICSMODS.md)
+// THUG1NX geometry_cache: vertex and index data that did not change drawn from a GPU copy (GRAPHICSMODS.md)
 bool g_geometry_cache = true;
 // profile: the sampling profiler (profiler.cpp) writes logs/prof.bin
 bool g_profile = false;
-// THUG2 fps_counter: the FPS and frame time counter at the top right is on at start
+// THUG1NX fps_counter: the FPS and frame time counter at the top right is on at start
 bool g_fps_counter = false;
 }  // namespace
 
@@ -136,7 +136,7 @@ Settings DefaultSettings() {
     gpu::g_draw_copy = true;  // the vertices copied as each draw is made: no per-draw wait (validated on the PC)
     gpu::g_track_state = true;  // the render thread compares only the render states and constants written
     gpu::g_reuse_constants = true;  // a draw with the previous draw's constants reuses their upload
-    // THUG2 (GRAPHICSMODS.md): the CPU at its official boost clock while the game runs (handheld too); cpu_mhz = 0 in the
+    // THUG1NX (GRAPHICSMODS.md): the CPU at its official boost clock while the game runs (handheld too); cpu_mhz = 0 in the
     // settings keeps the system's (for sys-clk or Horizon OC users). Eden ignores it.
     host::SetClockWanted("cpu", 1785);
     return s;
@@ -249,7 +249,7 @@ std::recursive_mutex& UiLock() {
     return m;
 }
 
-// THUG2: frames presented (D3DDevice_Swap calls Pace once a frame), for the hang watchdog in main()
+// THUG1NX: frames presented (D3DDevice_Swap calls Pace once a frame), for the hang watchdog in main()
 std::atomic<uint64_t> g_frames{0};
 
 void Pace() {
@@ -383,7 +383,7 @@ int main(int, char**) {
     if (g_profile) host::StartProfiler();
 
     if (!TitleMode()) {
-        Fatal("THUG2 needs title mode: hold R while starting any installed game to open hbmenu, then pick THUG2 "
+        Fatal("THUG1NX needs title mode: hold R while starting any installed game to open hbmenu, then pick THUG1NX "
               "(not from the album).");
         appletUnlockExit();
         return 1;
@@ -391,8 +391,8 @@ int main(int, char**) {
 
     app::GameFiles game;
     if (!app::FindGame(game)) {
-        Fatal("THUG2: game files not found (title ID 4156003C). Copy default.xbe with its folders, or the .iso, "
-              "to sdmc:/switch/thug2/game.");
+        Fatal("THUG1NX: game files not found (title ID 4156002D). Copy default.xbe with its folders, or the .iso, "
+              "to sdmc:/switch/thug1nx/game.");
         appletUnlockExit();
         return 1;
     }
@@ -405,7 +405,7 @@ int main(int, char**) {
     if (app::kGame.window) app::kGame.window(nwindowGetDefault());
     LOGI("app: booting the image");
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / "hdd").string())) {
-        Fatal("THUG2 could not boot. See the log in sdmc:/switch/thug2/logs.");
+        Fatal("THUG1NX could not boot. See the log in sdmc:/switch/thug1nx/logs.");
         appletUnlockExit();
         return 1;
     }
@@ -425,7 +425,7 @@ int main(int, char**) {
             host::ApplyClocks();  // the system set its own for the new mode
         }
         host::WatchClocks();
-        // THUG2 watchdog: no frame for 8 s (and again at 20 s) after the game has drawn, log every guest thread's
+        // THUG1NX watchdog: no frame for 8 s (and again at 20 s) after the game has drawn, log every guest thread's
         // registers and the code addresses on its stack, to place a hang without a debugger
         {
             static uint64_t last_frames = 0;
@@ -441,18 +441,6 @@ int main(int, char**) {
                 dumps++;
                 LOGR("watchdog: no frame for %d s (frame %llu), guest threads:", dumps == 1 ? 8 : 20,
                      (unsigned long long)f);
-                // THUG2: the menu's wait loop (sub_0002D6BF) polls the music stream objects (sub_0005ECF0)
-                {
-                    LOGR("watchdog: state 39E1A0=%X music 276708=%02X streams 29FB6C=%08X 29FB70=%08X",
-                         kernel::R32(0x39E1A0), kernel::G<uint8_t>(0x276708), kernel::R32(0x29FB6C), kernel::R32(0x29FB70));
-                    for (uint32_t s : {kernel::R32(0x29FB6C), kernel::R32(0x29FB70)}) {
-                        if (s < 0x10000 || !mem::IsCommitted(s)) continue;
-                        for (uint32_t o = 0; o < 0xC0; o += 0x20)
-                            LOGR("watchdog:   %08X+%02X: %08X %08X %08X %08X %08X %08X %08X %08X", s, o, kernel::R32(s + o),
-                                 kernel::R32(s + o + 4), kernel::R32(s + o + 8), kernel::R32(s + o + 12), kernel::R32(s + o + 16),
-                                 kernel::R32(s + o + 20), kernel::R32(s + o + 24), kernel::R32(s + o + 28));
-                    }
-                }
                 for (auto& t : kernel::Threads()) {
                     if (!t || !t->ctx) continue;
                     LOGR("watchdog: thread %X (suspend %d)", t->id, t->suspend.load());

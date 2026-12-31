@@ -140,7 +140,7 @@ if(HAVE_GEN)
         -Wl,--end-group)
 
     nx_generate_nacp(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/thug2.nacp
-        NAME "Tony Hawk's Underground 2" AUTHOR "thug2-nx" VERSION "0.0.1")
+        NAME "Tony Hawk's Underground" AUTHOR "Parker" VERSION "0.0.1")
     set(ICON ${HOST}/icon.jpg)
     if(EXISTS ${ICON})
         nx_create_nro(thug2 NACP ${CMAKE_CURRENT_BINARY_DIR}/thug2.nacp ICON ${ICON})
